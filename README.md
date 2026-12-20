@@ -5,8 +5,11 @@ The fat base shipped fprintd + libpam-fprintd; the thin desktop variant
 bakes only the host side (pam_fprintd.so, /etc/pam.d/gdm-fingerprint,
 the polkit action net.reactivated.fprint.device.policy, /var/lib/fprint
 seeding). This snap restores the daemon side: fprintd 1.94.5 +
-libfprint 1.95.1+tod1 staged from the resolute archive (same builds the
-fat base shipped), as a strictly-confined system dbus-activated daemon.
+libfprint 1.94.100 built from the manifest-pinned upstream sources
+(lockfile `upstream/gnome-build-meta.lock.json`), as a strictly-confined
+system dbus-activated daemon. Upstream libfprint has no Canonical TOD
+(touch OEM driver) library, so the Ubuntu-specific libfprint-2-tod1
+payload the fat base shipped is not included.
 
 Design (follows the accountsservice provider-snap pattern):
 

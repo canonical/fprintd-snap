@@ -5,8 +5,10 @@ summary: Fingerprint authentication daemon (net.reactivated.Fprint) as a provide
 description: |
   The fprintd system daemon (net.reactivated.Fprint) packaged as a
   provider snap for Ubuntu Core Desktop, restoring the fat base's
-  fingerprint functionality. Staged from the same resolute fprintd
-  (1.94.5) and libfprint (1.95.1+tod1) builds the fat base shipped.
+  fingerprint functionality. Built from the manifest-pinned upstream
+  fprintd 1.94.5 and libfprint 1.94.100 sources. Upstream libfprint has
+  no Canonical TOD (touch OEM driver) library, so the Ubuntu-specific
+  libfprint-2-tod1 payload the fat base shipped is not included.
 
   The daemon is strictly confined: its slot policy lives in the snapd
   fork's `fprintd` interface (peer-less dbus receive rules, the
@@ -99,28 +101,120 @@ layout:
   # /var/lib/fprint).
 
 parts:
+  libfprint:
+    plugin: nil
+    build-packages:
+      - build-essential
+      - meson
+      - ninja-build
+      - pkgconf
+      - git
+      - python3
+      - ca-certificates
+      - patch
+      - libglib2.0-dev
+      - libgudev-1.0-dev
+      - libgusb-dev
+      - libpixman-1-dev
+      - libssl-dev
+      - libudev-dev
+      - systemd-dev
+      - gobject-introspection
+    override-build: |
+      python3 "${CRAFT_PROJECT_DIR}/snap/upstream.py" checkout libfprint \
+        "${CRAFT_PART_BUILD}/src"
+      cd "${CRAFT_PART_BUILD}/src"
+      # Meson 1.10 rejects the one-variable dict foreach in the
+      # introspection-disabled test branch.
+      patch -p1 < "${CRAFT_PROJECT_DIR}/patches/libfprint-meson-foreach-dict.patch"
+      meson setup build \
+        --prefix=/usr \
+        --libdir="lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}" \
+        --libexecdir=libexec \
+        --sysconfdir=/etc \
+        --localstatedir=/var \
+        -Ddrivers=all \
+        -Dudev_rules=enabled \
+        -Dudev_hwdb=enabled \
+        -Dgtk-examples=false \
+        -Dintrospection=false \
+        -Ddoc=false \
+        -Dinstalled-tests=false
+      meson compile -C build
+      DESTDIR="${CRAFT_PART_INSTALL}" meson install -C build
+    # Keep headers/pkgconfig in the shared stage for fprintd's build,
+    # but do not ship development files in the snap.
+    prime:
+      - -usr/include
+      - -usr/lib/*/pkgconfig
+      - -usr/lib/*/libfprint-2.so
+
   fprintd:
     plugin: nil
+    after:
+      - libfprint
+    build-packages:
+      - build-essential
+      - meson
+      - ninja-build
+      - pkgconf
+      - git
+      - python3
+      - ca-certificates
+      - patch
+      - gettext
+      - libglib2.0-dev
+      - libpolkit-gobject-1-dev
+      - libsystemd-dev
+      - systemd-dev
+      - libdbus-1-dev
     stage-packages:
-      - fprintd
-      - libfprint-2-2
-      - libfprint-2-tod1
+      # Runtime libraries absent from the core26 base. libfprint-2 and
+      # fprintd themselves come from the source parts above; TOD1 is
+      # Canonical-specific and not part of upstream libfprint.
+      - libgudev-1.0-0
+      - libgusb2a
+      - libpixman-1-0
+      - libusb-1.0-0
     override-build: |
-      craftctl default
-      deb_dir="/root/parts/fprintd/stage_packages"
-      craftctl set version="$(dpkg-deb -f "$deb_dir"/fprintd_*.deb Version)"
+      python3 "${CRAFT_PROJECT_DIR}/snap/upstream.py" checkout fprintd \
+        "${CRAFT_PART_BUILD}/src"
+      cd "${CRAFT_PART_BUILD}/src"
+      # Upstream 1.94.5 has no tests option; carry Ubuntu's tiny option
+      # patch so the test suite is not configured in the snap build.
+      patch -p1 < "${CRAFT_PROJECT_DIR}/patches/fprintd-tests-option.patch"
+      # libfprint is staged under $CRAFT_STAGE rather than installed at
+      # /usr, so point its pkg-config prefix at the staged tree.
+      mkdir -p "${CRAFT_PART_BUILD}/pc"
+      sed "s|^prefix=.*|prefix=${CRAFT_STAGE}/usr|" \
+        "${CRAFT_STAGE}/usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}/pkgconfig/libfprint-2.pc" \
+        > "${CRAFT_PART_BUILD}/pc/libfprint-2.pc"
+      export PKG_CONFIG_PATH="${CRAFT_PART_BUILD}/pc:${CRAFT_STAGE}/usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}/pkgconfig:${CRAFT_STAGE}/usr/share/pkgconfig${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
+      meson setup build \
+        --prefix=/usr \
+        --libdir="lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}" \
+        --libexecdir=libexec \
+        --sysconfdir=/etc \
+        --localstatedir=/var \
+        -Dpam=false \
+        -Dsystemd=false \
+        -Dman=false \
+        -Dgtk_doc=false \
+        -Dtests=false
+      meson compile -C build
+      DESTDIR="${CRAFT_PART_INSTALL}" meson install -C build
+      craftctl set version="$(python3 "${CRAFT_PROJECT_DIR}/snap/upstream.py" version fprintd)"
     stage:
       - -usr/share/doc
       - -usr/share/man
       - -usr/share/lintian
-      # the deb's activation entry and systemd unit are superseded by
+      # the upstream activation entry and systemd unit are superseded by
       # snapd's own (they also stay inert inside the snap; drop them so
       # nothing can mistake this snap for a host-side service provider)
       - -usr/lib/systemd/system/fprintd.service
       - -usr/share/dbus-1/system-services
-      # pam-configs + the PAM module stay on the HOST (the variant bakes
-      # pam_fprintd.so; the module is loaded into the host's PAM stacks,
-      # not into the daemon)
+      # PAM is disabled in the snap build; the host variant bakes
+      # pam_fprintd.so and loads it into the host's PAM stacks.
       - -usr/share/pam-configs
 
   # The polkit plug REQUIRES action XML at meta/polkit/<plug>.*.policy
